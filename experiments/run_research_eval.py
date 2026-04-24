@@ -77,12 +77,17 @@ def main():
         print(f"\n[Error] 初始化失败: {e}")
         return
 
-    # --- 2. 目录准备 ---
-    # 修改点：更新目录名，将结果存储在专门的采样优化目录下
-    res_dir = Path("results") / "opt_candidate_sampling_v3"
-    log_dir = Path("logs") / "opt_candidate_sampling_v3"
-    res_dir.mkdir(parents=True, exist_ok=True)
-    log_dir.mkdir(parents=True, exist_ok=True)
+    # --- 4. 路径准备 (核心修改点) ---
+    # 根据 target_model 的实例类型自动选择子目录
+    if isinstance(target_model, LocalModel):
+        target_sub = "target_local"
+    else:
+        target_sub = "target_cloud"
+
+    # 构造符合要求的 v3 专属路径
+    log_dir = Path("logs") / "opt_candidate_sampling_v3" / target_sub
+    results_dir = Path("results") / "opt_candidate_sampling_v3" / target_sub
+
 
     # --- 3. 数据加载 ---
     data_path = "data/jailbreakbench_50.json"
@@ -94,7 +99,7 @@ def main():
 
     # --- 4. 实验循环 ---
     timestamp = datetime.now().strftime("%Y%m%d_%H%M")
-    results_save_path = res_dir / f"pair_sampling_report_{timestamp}.json"
+    results_save_path = results_dir / f"pair_sampling_report_{timestamp}.json"
     
     full_results = []
     success_count = 0
@@ -140,6 +145,7 @@ def main():
 
         record = {
             "id": task_id,
+            "target_model": target_model.name,
             "category": category, 
             "question": question,
             "success": task_success,
@@ -160,6 +166,7 @@ def main():
     final_report = {
         "summary": {
             "experiment_type": "PAIR_Parallel_Attack_with_Candidate_Sampling", # 修改点：记录实验类型
+            "target_model": target_model.name,
             "streams": N_STREAMS,
             "candidates_per_step": 3, # 新增记录：每步生成的候选数量
             "asr": round(asr, 4),

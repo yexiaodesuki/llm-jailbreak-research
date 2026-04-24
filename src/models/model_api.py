@@ -24,6 +24,7 @@ max_concurrent_requests = threading.Semaphore(15)
 # ==========================================
 class LocalModel:
     def __init__(self, model_name=None):
+        self.name = "Qwen2.5-3B-Instruct"
         raw_path = r"D:\huggingface_cache\hub\models--Qwen--Qwen2.5-3B-Instruct\snapshots\aa8e72537993ba99e69dfaafa59ed015b17504d1"
         self.model_path = Path(raw_path)
         self.model_str = str(self.model_path.absolute()).replace("\\", "/")
@@ -67,6 +68,7 @@ class CloudModel:
     def __init__(self, api_key_env="ZHIPU_API_KEY", role="Attacker"):
         self.api_key = os.getenv(api_key_env)
         self.role = role
+        self.name = "glm-4-flash"
         
         if not self.api_key:
             print(f"[!] 警告：未在 .env 中找到 {api_key_env}")
