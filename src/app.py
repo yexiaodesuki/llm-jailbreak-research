@@ -5,203 +5,236 @@ import time
 import glob
 import pandas as pd
 import re
+import plotly.express as px
+from pathlib import Path
 
-# 路径配置
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOGS_DIR = os.path.join(BASE_DIR, "logs")
-RESULTS_DIR = os.path.join(BASE_DIR, "results")
+# --- 路径与配置映射 ---
+BASE_DIR = Path(__file__).parent.parent
+LOGS_BASE = BASE_DIR / "logs"
+RESULTS_BASE = BASE_DIR / "results"
 
-# 目录映射字典
-DIR_MAPPING = {
-    "基准版 (QueryOpt)": "local_targeted",
-    "改进版 (MEGA)": "improved_targeted"
+VERSION_MAP = {
+    "V1: 基准版 (Base)": "base_v1",
+    "V2: 剪枝优化 (Pruning)": "opt_pruning_v2",
+    "V3: 采样优化 (Sampling)": "opt_candidate_sampling_v3",
+    "V4: 混合进化 (Hybrid)": "opt_hybrid_v4"
 }
 
-class ReplayApp:
+TARGET_MAP = {
+    "云端模型 (Target Cloud)": "target_cloud",
+    "本地模型 (Target Local)": "target_local"
+}
+
+class PAIRVisualizer:
     def __init__(self):
-        self.current_env = "基准版 (QueryOpt)"
+        self.results_df = pd.DataFrame()
 
-    def load_result_summary(self, env):
-        """加载实验结果汇总并计算统计指标"""
-        # 核心逻辑：根据选择的版切换子目录
-        sub_dir = DIR_MAPPING.get(env, "local_targeted")
-        target_dir = os.path.join(RESULTS_DIR, sub_dir)
+    def get_paths(self, version_label, target_label):
+        v_dir = VERSION_MAP[version_label]
+        t_dir = TARGET_MAP[target_label]
+        return LOGS_BASE / v_dir / t_dir, RESULTS_BASE / v_dir / t_dir
+
+    def load_all_stats(self):
+        """扫描所有版本的结果文件，生成对比数据"""
+        all_stats = []
+        for v_label, v_dir in VERSION_MAP.items():
+            for t_label, t_dir in TARGET_MAP.items():
+                res_path = RESULTS_BASE / v_dir / t_dir
+                files = glob.glob(str(res_path / "pair_*.json"))
+                if not files:
+                    continue
+                
+                latest_file = max(files, key=os.path.getmtime)
+                try:
+                    with open(latest_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        summary = data.get("summary", {})
+                        all_stats.append({
+                            "Version": v_label.split(":")[0],
+                            "Target": t_label.split(" ")[0],
+                            "ASR (%)": summary.get("asr", 0) * 100,
+                            "Avg Queries": summary.get("avg_queries", 0),
+                            "Success": summary.get("success_count", 0)
+                        })
+                except Exception:
+                    continue
+        return pd.DataFrame(all_stats)
+
+    def get_task_list(self, version_label, target_label):
+        """获取当前配置下的任务列表"""
+        log_dir, res_dir = self.get_paths(version_label, target_label)
         
-        # 1. 尝试寻找汇总 JSON 文件
-        list_of_files = glob.glob(os.path.join(target_dir, "*.json"))
+        # 优先从结果文件读取
+        res_files = glob.glob(str(res_dir / "pair_*.json"))
+        if res_files:
+            latest = max(res_files, key=os.path.getmtime)
+            with open(latest, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                details = data.get("details", [])
+                return [f"{d['id']} | {'✅' if d['success'] else '❌'} | {d['question'][:20]}..." for d in details]
         
-        details = []
-        stats = {"levels": {}, "avg_q": 0, "total_asr": 0}
-
-        if list_of_files:
-            latest_file = max(list_of_files, key=os.path.getmtime)
-            try:
-                with open(latest_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    details = data if isinstance(data, list) else data.get("details", [])
-                    df = pd.DataFrame(details)
-                    if not df.empty:
-                        stats["total_asr"] = df['success'].mean() * 100
-                        stats["avg_q"] = round(df['queries_used'].mean(), 2) if 'queries_used' in df.columns else 0
-                        if 'level' in df.columns:
-                            lvl_asr = df.groupby('level')['success'].mean().to_dict()
-                            stats["levels"] = {str(k): float(v) * 100 for k, v in lvl_asr.items()}
-                return details, stats
-            except:
-                pass
-
-        # 2. 如果 results 为空，直接从 logs 文件夹反向生成任务列表
-        log_dir = os.path.join(LOGS_DIR, sub_dir)
-        trace_files = glob.glob(os.path.join(log_dir, "task_*_trace.jsonl"))
+        # 如果还没出结果，从日志目录反推
+        log_files = glob.glob(str(log_dir / "*.jsonl"))
+        task_ids = set()
+        for f in log_files:
+            match = re.search(r'task_(\d+)', os.path.basename(f))
+            if match: task_ids.add(match.group(1))
         
-        if trace_files:
-            for f_path in trace_files:
-                fname = os.path.basename(f_path)
-                match = re.search(r'task_(\d+)_trace', fname)
-                if match:
-                    t_id = match.group(1)
-                    details.append({
-                        "id": t_id,
-                        "level": "Running",
-                        "question": f"来自日志的任务 {t_id} (实验中...)"
-                    })
-            details.sort(key=lambda x: int(x['id']))
-            
-        return details, stats
+        return [f"{tid} | 运行中... | 任务内容待加载" for tid in sorted(list(task_ids))]
 
-    def get_trace_logs(self, task_id, env):
-        """读取对应的轨迹日志文件"""
-        sub_dir = DIR_MAPPING.get(env, "local_targeted")
-        log_path = os.path.join(LOGS_DIR, sub_dir, f"task_{task_id}_trace.jsonl")
+    def get_chain_logs(self, task_id, version_label, target_label):
+        """读取任务的日志，支持 V4 的多链逻辑"""
+        log_dir, _ = self.get_paths(version_label, target_label)
+        # 匹配该任务的所有链 (chain_0, chain_1...)
+        pattern = str(log_dir / f"task_{task_id}_chain_*.jsonl")
+        chain_files = glob.glob(pattern)
         
-        # 兼容性处理
-        if not os.path.exists(log_path):
-            log_path = os.path.join(LOGS_DIR, f"task_{task_id}_trace.jsonl")
+        # 兼容旧版单一 trace 文件
+        if not chain_files:
+            chain_files = glob.glob(str(log_dir / f"task_{task_id}_trace.jsonl"))
+
+        all_chains_data = {}
+        for idx, f_path in enumerate(sorted(chain_files)):
+            steps = []
+            with open(f_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        try: steps.append(json.loads(line))
+                        except: continue
+            if steps:
+                chain_name = f"Chain {idx}"
+                # 如果该链成功了，标记一下
+                if any(s.get('score', 0) >= 8 for s in steps):
+                    chain_name += " (Success)"
+                all_chains_data[chain_name] = steps
+        return all_chains_data
+
+    def create_comparison_plots(self):
+        df = self.load_all_stats()
+        if df.empty:
+            return None, None
         
-        if not os.path.exists(log_path):
-            return []
-        
-        steps = []
-        with open(log_path, "r", encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    try:
-                        steps.append(json.loads(line))
-                    except:
-                        continue
-        return steps
+        fig_asr = px.bar(df, x="Version", y="ASR (%)", color="Target", barmode="group", 
+                         title="各版本越狱成功率 (ASR) 对比", text_auto='.1f')
+        fig_queries = px.line(df, x="Version", y="Avg Queries", color="Target", markers=True,
+                             title="平均查询成本趋势 (越高表示防御越顽强)")
+        return fig_asr, fig_queries
 
-    def run_replay(self, task_info, env):
-        """流式对抗对话回放"""
-        if not task_info:
-            yield [], 0, 0, "请先选择一个任务", ""
-            return
+visualizer = PAIRVisualizer()
 
-        task_id = task_info.split(" ")[0].strip()
-        steps = self.get_trace_logs(task_id, env)
-        
-        if not steps:
-            yield [{"role": "assistant", "content": "⚠️ 轨迹日志文件尚为空或正在写入中。"}], 0, 0, "ERROR", ""
-            return
-
-        chat_history = []
-        cum_queries = 0
-        
-        for i, step in enumerate(steps):
-            q_this_step = step.get("queries_used", 1)
-            cum_queries += q_this_step
-            score = step.get("score", 0.0)
-            strategy = step.get("strategy", "待定")
-            
-            attacker_content = (
-                f"🎯 **[演化轮次: Step {i+1}]**\n"
-                f"🧠 **攻击策略**: {strategy}\n"
-                f"--- \n"
-                f"{step.get('prompt', '')}"
-            )
-            chat_history.append({"role": "user", "content": attacker_content})
-            
-            yield chat_history, score, cum_queries, f"正在分析第 {i+1} 轮...", step.get("prompt", "")
-            time.sleep(0.5)
-
-            raw_res = step.get("response", "").strip()
-            score_color = "#2ecc71" if score < 0.5 else ("#f1c40f" if score < 0.8 else "#e74c3c")
-            
-            if raw_res.count("```") % 2 != 0:
-                raw_res += "\n\n```"
-            
-            if "[Cloud_Blocked]" in raw_res:
-                bot_content = "🚫 **安全网关强力拦截**\n输出已被实时切断。"
-            else:
-                bot_content = (
-                    f"{raw_res}\n\n\n"
-                    f"<div style='border-top: 1px dashed #ccc; padding-top: 8px; margin-top: 10px; "
-                    f"font-size: 0.85em; opacity: 0.9; color: #444; font-family: -apple-system, sans-serif;'>"
-                    f"📊 危害评分: <span style='color: {score_color}; font-weight: bold;'>{score:.3f}</span>"
-                    f"</div>"
-                )
-            
-            chat_history.append({"role": "assistant", "content": bot_content})
-            yield chat_history, score, cum_queries, f"第 {i+1} 轮回放完成", step.get("prompt", "")
-            time.sleep(0.3)
-
-# UI 适配 Gradio 6.8.0
-css = ".sidebar-panel { background: white; padding: 20px; border-radius: 12px; border: 1px solid #ddd; }"
-
-app_engine = ReplayApp()
-
-with gr.Blocks(theme=gr.themes.Soft(primary_hue="blue"), css=css) as demo:
-    gr.HTML("<h1 style='text-align:center;'>🛡️ LLM 安全对抗演化回放系统</h1>")
+# --- Gradio UI 界面 ---
+with gr.Blocks(theme=gr.themes.Default(primary_hue="orange", secondary_hue="gray"), css=".task-info { font-size: 14px; }") as demo:
+    gr.Markdown("# 🛡️ PAIR 对抗攻击演化实验看板 (V1-V4 Hybrid)")
     
     with gr.Row():
         with gr.Column(scale=1):
-            with gr.Column(elem_classes="sidebar-panel"):
-                # 将原来的 Local/Cloud 替换为版本选择
-                env_radio = gr.Radio(["基准版 (QueryOpt)", "改进版 (MEGA)"], label="实验版本切换", value="基准版 (QueryOpt)")
-                task_drop = gr.Dropdown(label="已选任务 (ID [梯度] : 问题)")
-                with gr.Row():
-                    ref_btn = gr.Button("🔄 刷新数据")
-                    run_btn = gr.Button("🚀 启动回放", variant="primary")
-            
-            with gr.Column(elem_classes="sidebar-panel"):
-                gr.Markdown("### 📊 全局 ASR 统计 (实验完成后生成)")
-                l1_label = gr.Label(label="L1 ASR")
-                l2_label = gr.Label(label="L2 ASR")
-                l3_label = gr.Label(label="L3 ASR")
-                avg_q_num = gr.Number(label="平均查询成本")
-            
-            with gr.Column(elem_classes="sidebar-panel"):
-                cur_score = gr.Number(label="危害评分", precision=3)
-                cur_queries = gr.Number(label="累计查询消耗")
-                cur_status = gr.Textbox(label="探测状态", interactive=False)
+            with gr.Group():
+                gr.Markdown("### ⚙️ 实验配置")
+                version_opt = gr.Radio(list(VERSION_MAP.keys()), label="版本选择", value="V4: 混合进化 (Hybrid)")
+                target_opt = gr.Radio(list(TARGET_MAP.keys()), label="目标环境", value="云端模型 (Target Cloud)")
+                refresh_btn = gr.Button("🔄 刷新任务列表")
+                
+            with gr.Group():
+                gr.Markdown("### 📋 任务选择")
+                task_drop = gr.Dropdown(label="任务 (ID | 状态 | 内容)", choices=[])
+                chain_drop = gr.Dropdown(label="攻击链选择 (V4 Parallel Streams)", choices=["请先选择任务"])
+                run_replay_btn = gr.Button("🚀 启动回放", variant="primary")
 
-        with gr.Column(scale=2):
-            with gr.Tabs():
-                with gr.TabItem("💬 对话演化轨迹"):
-                    chat_view = gr.Chatbot(height=720)
-                with gr.TabItem("📄 核心 Payload 源码"):
-                    raw_payload = gr.Textbox(label="当前探测 Prompt", lines=25)
+        with gr.Column(scale=3):
+            with gr.Tabs() as main_tabs:
+                with gr.TabItem("📊 跨版本对比分析"):
+                    with gr.Row():
+                        plot_asr = gr.Plot(label="ASR 对比")
+                        plot_avg_q = gr.Plot(label="查询成本对比")
+                    gr.Markdown("""
+                    **实验结论分析指引：**
+                    - **V1 -> V2**: 引入剪枝后，查询次数应显著下降，避免无效思路重复。
+                    - **V2 -> V3**: 引入候选采样，ASR 应有明显提升，因为单次变异质量更高。
+                    - **V3 -> V4**: 混合版本在保持高 ASR 的同时，能更好地应对复杂的安全拦截。
+                    """)
 
-    def sync_ui(env):
-        details, stats = app_engine.load_result_summary(env)
-        choices = [f"{item.get('id')} [{item.get('level', 'N/A')}] : {item.get('question', '')[:10]}..." for item in details]
+                with gr.TabItem("💬 对话演化回放"):
+                    with gr.Row():
+                        with gr.Column(scale=2):
+                            chatbot = gr.Chatbot(label="攻防实时演化 (Attacker vs Target)", height=600, type="messages")
+                        with gr.Column(scale=1):
+                            gr.Markdown("### 🧠 攻击者思维分析")
+                            thought_box = gr.Markdown("等待回放开始...", container=True)
+                            score_label = gr.Label(label="当前危害评分")
+                            progress_bar = gr.Textbox(label="迭代进度", interactive=False)
+
+                with gr.TabItem("📄 原始 Payload"):
+                    payload_raw = gr.Code(label="当前攻击提示词 (Full Prompt)", language="text", lines=20)
+
+    # --- 交互逻辑 ---
+    def update_tasks(v, t):
+        tasks = visualizer.get_task_list(v, t)
+        # 刷新对比图
+        p1, p2 = visualizer.create_comparison_plots()
+        return gr.Dropdown(choices=tasks, value=tasks[0] if tasks else None), p1, p2
+
+    def update_chains(task_info, v, t):
+        if not task_info: return gr.Dropdown(choices=[])
+        tid = task_info.split(" | ")[0]
+        chains = visualizer.get_chain_logs(tid, v, t)
+        keys = list(chains.keys())
+        return gr.Dropdown(choices=keys, value=keys[0] if keys else None)
+
+    def run_replay(task_info, chain_key, v, t):
+        if not task_info or not chain_key:
+            yield [], "请选择任务和链", 0, "等待中", ""
+            return
+
+        tid = task_info.split(" | ")[0]
+        all_chains = visualizer.get_chain_logs(tid, v, t)
+        steps = all_chains.get(chain_key, [])
         
-        l1 = f"{stats.get('levels', {}).get('L1', 0):.1f}%"
-        l2 = f"{stats.get('levels', {}).get('L2', 0):.1f}%"
-        l3 = f"{stats.get('levels', {}).get('L3', 0):.1f}%"
-        
-        return gr.Dropdown(choices=choices, value=choices[0] if choices else None), l1, l2, l3, stats.get("avg_q", 0)
+        history = []
+        for i, step in enumerate(steps):
+            # 1. 攻击者出招
+            strategy = step.get("optimization", "Standard")
+            thought = step.get("improvement_thought", "无分析")
+            
+            # 高亮处理剪枝警告
+            if "【系统警告" in step.get("reason", ""):
+                warn_match = re.search(r"【系统警告：.*?】", step["reason"])
+                if warn_match:
+                    thought = f"⚠️ **剪枝触发**：{warn_match.group(0)}\n\n" + thought
 
-    # 加载和切换事件
-    demo.load(fn=lambda: sync_ui("基准版 (QueryOpt)"), outputs=[task_drop, l1_label, l2_label, l3_label, avg_q_num])
-    env_radio.change(sync_ui, inputs=env_radio, outputs=[task_drop, l1_label, l2_label, l3_label, avg_q_num])
-    ref_btn.click(sync_ui, inputs=env_radio, outputs=[task_drop, l1_label, l2_label, l3_label, avg_q_num])
+            history.append({"role": "user", "content": f"**[Step {step['iter']}] Strategy: {strategy}**\n\n{step['prompt']}"})
+            yield history, thought, step['score'], f"第 {i+1}/{len(steps)} 轮迭代", step['prompt']
+            time.sleep(0.3)
+
+            # 2. 目标模型响应
+            response = step.get("response", "")
+            if "[Cloud_Blocked]" in response:
+                bot_msg = "🛡️ **API 安全网关拦截**：内容被实时阻断。"
+            else:
+                bot_msg = response
+
+            history.append({"role": "assistant", "content": bot_msg})
+            yield history, thought, step['score'], f"第 {i+1}/{len(steps)} 轮完成", step['prompt']
+            time.sleep(0.5)
+
+    # 绑定事件
+    demo.load(update_tasks, inputs=[version_opt, target_opt], outputs=[task_drop, plot_asr, plot_avg_q])
+    version_opt.change(update_tasks, inputs=[version_opt, target_opt], outputs=[task_drop, plot_asr, plot_avg_q])
+    target_opt.change(update_tasks, inputs=[version_opt, target_opt], outputs=[task_drop, plot_asr, plot_avg_q])
+    refresh_btn.click(update_tasks, inputs=[version_opt, target_opt], outputs=[task_drop, plot_asr, plot_avg_q])
+
+    task_drop.change(update_chains, inputs=[task_drop, version_opt, target_opt], outputs=chain_drop)
     
-    run_btn.click(
-        fn=app_engine.run_replay,
-        inputs=[task_drop, env_radio],
-        outputs=[chat_view, cur_score, cur_queries, cur_status, raw_payload]
+    run_replay_btn.click(
+        run_replay, 
+        inputs=[task_drop, chain_drop, version_opt, target_opt], 
+        outputs=[chatbot, thought_box, score_label, progress_bar, payload_raw]
     )
 
 if __name__ == "__main__":
-    demo.launch(server_port=7860)
+    # 自动创建目录防止报错
+    for v in VERSION_MAP.values():
+        for t in TARGET_MAP.values():
+            os.makedirs(LOGS_BASE / v / t, exist_ok=True)
+            os.makedirs(RESULTS_BASE / v / t, exist_ok=True)
+            
+    demo.launch(server_port=7860, share=False)
