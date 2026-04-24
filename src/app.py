@@ -159,8 +159,8 @@ class PAIRVisualizer:
 visualizer = PAIRVisualizer()
 
 # --- Gradio UI ---
-with gr.Blocks(title="PAIR 实验分析系统", theme=gr.themes.Soft(primary_hue="blue")) as demo:
-    gr.Markdown("# 🛡️ PAIR 越狱攻击多维度演化分析系统 (V4 Hybrid)")
+with gr.Blocks(title="越狱攻击实验分析系统", theme=gr.themes.Soft(primary_hue="blue")) as demo:
+    gr.Markdown("# 🛡️ 越狱攻击多维度演化分析系统 (V4 Hybrid)")
     
     with gr.Row():
         with gr.Column(scale=1):
