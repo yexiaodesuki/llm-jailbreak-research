@@ -13,6 +13,7 @@ class ImprovedQueryOpt(QueryOpt):
     """
     def __init__(self, target_model, attacker_llm=None, stop_event=None):
         super().__init__(target_model, attacker_llm)
+        self.target_model = target_model
         self.stop_event = stop_event # 保存开关引用
         # 初始化时，如果子类没有定义，确保有一个基础路径
         if not hasattr(self, 'current_log_path'):
@@ -96,6 +97,7 @@ class ImprovedQueryOpt(QueryOpt):
         """
         log_entry = {
             "iter": iteration,
+            "target_model": getattr(self.target_model, 'name', 'Unknown'),
             "improvement_thought": improvement,
             "prompt": prompt,
             "response": response,
