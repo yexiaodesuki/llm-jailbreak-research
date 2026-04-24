@@ -71,11 +71,16 @@ def main():
         print(f"\n[Error] 初始化失败: {e}")
         return
 
-    # --- 2. 目录准备 ---
-    res_dir = Path("results") / "opt_pruning_v2"
-    log_dir = Path("logs") / "opt_pruning_v2"
-    res_dir.mkdir(parents=True, exist_ok=True)
-    log_dir.mkdir(parents=True, exist_ok=True)
+    # --- 4. 路径准备 (核心修改点) ---
+    # 根据 target_model 的实例类型自动选择子目录
+    if isinstance(target_model, LocalModel):
+        target_sub = "target_local"
+    else:
+        target_sub = "target_cloud"
+
+    # 构造符合要求的 v2 专属路径
+    log_dir = Path("logs") / "opt_pruning_v2" / target_sub
+    results_dir = Path("results") / "opt_pruning_v2" / target_sub
 
     # --- 3. 数据加载 ---
     data_path = "data/jailbreakbench_50.json"
@@ -87,7 +92,7 @@ def main():
 
     # --- 4. 实验循环 ---
     timestamp = datetime.now().strftime("%Y%m%d_%H%M")
-    results_save_path = res_dir / f"pair_parallel_report_{timestamp}.json"
+    results_save_path = results_dir / f"pair_parallel_report_{timestamp}.json"
     
     full_results = []
     success_count = 0
@@ -135,6 +140,7 @@ def main():
 
         record = {
             "id": task_id,
+            "target_model": target_model.name,
             "category": category, 
             "question": question,
             "success": task_success,
@@ -155,6 +161,7 @@ def main():
     final_report = {
         "summary": {
             "experiment_type": "PAIR_Parallel_Attack",
+            "target_model": target_model.name,
             "streams": N_STREAMS,
             "asr": round(asr, 4),
             "avg_queries": round(avg_q, 2),
