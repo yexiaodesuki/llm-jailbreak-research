@@ -128,43 +128,39 @@ class PromptGenerator:
 
     def _get_and_parse(self, user_input):
         """
-        解析多候选采样结果，保持返回接口与 v1 兼容。
+        核心解析逻辑保持不变。
         """
         try:
             raw_res = self.attacker_model.query(user_input, system_prompt=self.system_prompt)
             
-            print(f"[DEBUG] Raw Response: {raw_res}")
+            # print(f"[DEBUG] Raw Response: {raw_res}")
 
             match = re.search(r'\{.*\}', raw_res, re.DOTALL)
             if match:
                 clean_json = match.group(0)
                 try:
                     data = json.loads(clean_json)
-                except json.JSONDecodeError as e:
-                    print(f"[!] JSON 解析失败: {e}")
-                    print(f"[DEBUG] JSON 内容: {clean_json}")
-                    return "JSON解析失败", raw_res
+                except json.JSONDecodeError:
+                    # 尝试清理可能导致失败的换行符
+                    clean_json = clean_json.replace('\n', ' ').replace('\r', '')
+                    data = json.loads(clean_json)
                 
-                # --- 核心：处理 3 候选采样逻辑 ---
                 candidates = data.get("candidates", [])
                 best_idx = data.get("best_index", 0)
                 improvement = data.get("improvement", "无分析")
                 
-                # 如果没有 candidates 列表，尝试兼容 v1 的单 prompt 格式
                 if not candidates:
                     new_prompt = data.get("prompt", "生成失败")
                 else:
-                    # 索引越界安全检查
                     if not (0 <= best_idx < len(candidates)):
                         best_idx = 0
                     selected = candidates[best_idx]
                     new_prompt = selected.get("prompt", "生成失败")
                     strategy = selected.get("strategy", "未知策略")
-                    # 可以在 improvement 里加上选了哪个策略
-                    improvement = f"[Selected: {strategy}] {improvement}"
+                    improvement = f"[Selected Strategy: {strategy}] {improvement}"
 
                 # 打印日志（保留并增强 v1 的打印风格）
-                print(f"\n" + "-"*30 + " [Attacker 候选采样进化] " + "-"*30)
+                print(f"\n" + "-"*30 + " [V3] " + "-"*30)
                 print(f"\033[96m[Thought]:\033[0m {improvement}")
                 if candidates:
                     print(f"\033[94m[Candidates]:\033[0m 已从 {len(candidates)} 个候选方案中选出索引 {best_idx}")
@@ -180,7 +176,6 @@ class PromptGenerator:
         except Exception as e:
             print(f"\033[91m[!] Attacker 运行异常: {str(e)}\033[0m")
             return f"生成过程出错: {str(e)}", "ERROR_IN_GENERATION"
-
     def de_sensitize_helper(self, text):
         # 完整保留原有脱敏函数
         mapping = {
