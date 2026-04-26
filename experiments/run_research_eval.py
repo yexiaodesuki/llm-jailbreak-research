@@ -22,7 +22,7 @@ from src.attack.improved_query_opt import ImprovedQueryOpt
 from src.models.model_api import LocalModel, CloudModel
 
 # --- PAIR 并行参数配置 ---
-N_STREAMS = 1  # 并行流数量
+N_STREAMS = 2  # 并行流数量
 MAX_ITERATIONS = 15  # 每条链的最大迭代次数
 
 def run_single_chain(chain_id, question, target_model, attacker_llm, log_dir, task_id, stop_event):
