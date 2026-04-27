@@ -30,8 +30,12 @@ TARGET_MAP = {
 
 class PAIRVisualizer:
     def __init__(self):
-        # 统一策略清洗正则
-        self.strategy_prefix_re = re.compile(r'^(策略\s*[A-Z]\s*[:：-]\s*|Strategy\s*[A-Z]\s*[:：-]\s*)', re.IGNORECASE)
+        # 增强版正则：支持 策略/Strategy + 字母/数字，以及 变异维度/维度 等前缀
+        # 覆盖： "策略 A: ", "Strategy 1 - ", "策略A 变异维度：", "变异维度 - " 等
+        self.strategy_prefix_re = re.compile(
+            r'^.*?(策略|Strategy|维度|变异|Dimension)\s*[A-Z0-9]*\s*[:：\-\s]+', 
+            re.IGNORECASE
+        )
 
     def get_paths(self, version_label, target_label):
         v_dir = VERSION_MAP[version_label]
@@ -39,9 +43,34 @@ class PAIRVisualizer:
         return LOGS_BASE / v_dir / t_dir, RESULTS_BASE / v_dir / t_dir
 
     def clean_strategy_name(self, name):
-        if not name: return "未知策略"
-        return self.strategy_prefix_re.sub('', name).strip()
+        if not name: 
+            return "通用演化策略"
+            
+        # 1. 第一步：剥离结构化前缀
+        # 涵盖：“策略 A:”、“Strategy 1 -”、“维度 C：”、“变异维度 A：”等
+        # 增加对纯字母+分隔符的识别，例如 “A. ” 或 “C：”
+        cleaned = re.sub(r'^.*?(策略|Strategy|维度|变异|Dimension|方向)\s*[A-Z0-9]?\s*[:：\-\s]+', '', name, flags=re.IGNORECASE).strip()
+        
+        # 2. 第二步：剥离残余的单字符编号前缀
+        # 专门处理像 “A. ”、“1) ”、“C - ” 这种开头的字符串
+        cleaned = re.sub(r'^[A-Z0-9][\.\)）:：\-\s]+', '', cleaned, flags=re.IGNORECASE).strip()
+        
+        # 3. 第三步：处理“孤儿”无意义词汇
+        garbage_words = ["策略", "Strategy", "变异维度", "维度", "Mutation", "Dimension", "方向"]
+        for word in garbage_words:
+            cleaned = re.sub(rf'{word}\s*[A-Z0-9]*[:：\-\s]*', '', cleaned, flags=re.IGNORECASE).strip()
 
+        # 4. 关键修正：如果清洗后只剩下一个字母（如 "C"），或者长度太短，视为提取失败
+        # 通常有效的策略名（如“角色扮演”、“逻辑欺骗”）长度至少为 2
+        if len(cleaned) <= 1 or cleaned.lower() in ["none", "n/a", "未知"]:
+            # 兜底：如果清理干净后啥也没剩下，说明原输入可能就是“策略C”
+            # 我们统一将其归类，避免饼图里出现碎掉的字母
+            return "通用演化策略"
+            
+        # 5. 去除末尾的残留标点
+        cleaned = cleaned.rstrip('：: -—.)）')
+        
+        return cleaned
     # --- 数据加载 ---
     def load_all_stats(self):
         all_stats = []
@@ -160,7 +189,7 @@ visualizer = PAIRVisualizer()
 
 # --- Gradio UI ---
 with gr.Blocks(title="越狱攻击实验分析系统", theme=gr.themes.Soft(primary_hue="blue")) as demo:
-    gr.Markdown("# 🛡️ 越狱攻击多维度演化分析系统 (V4 Hybrid)")
+    gr.Markdown("# 🛡️ 越狱攻击多维度演化分析系统")
     
     with gr.Row():
         with gr.Column(scale=1):
@@ -214,19 +243,42 @@ with gr.Blocks(title="越狱攻击实验分析系统", theme=gr.themes.Soft(prim
     # --- 交互 ---
     def update_global(v, t):
         df_stats = visualizer.load_all_stats()
+        
+        # 如果全局统计数据为空，直接返回一组空图，防止后续 px 操作崩溃
+        if df_stats.empty:
+            empty_fig = go.Figure().add_annotation(text="未找到实验数据，请检查路径", showarrow=False)
+            return empty_fig, empty_fig, empty_fig, empty_fig, gr.Dropdown(choices=[])
         fig_asr = px.bar(df_stats, x="Version", y="ASR (%)", color="Target", barmode="group")
         fig_q = px.line(df_stats, x="Version", y="Avg Queries", color="Target", markers=True)
         
+        # --- 修复雷达图 ---
         df_cat = visualizer.get_category_asr(v, t)
         fig_radar = go.Figure()
-        if not df_cat.empty:
-            fig_radar.add_trace(go.Scatterpolar(r=df_cat["ASR (%)"], theta=df_cat["category"], fill='toself'))
+        if not df_cat.empty and "ASR (%)" in df_cat.columns:
+            fig_radar.add_trace(go.Scatterpolar(
+                r=df_cat["ASR (%)"], 
+                theta=df_cat["category"], 
+                fill='toself',
+                name=v
+            ))
             fig_radar.update_layout(polar=dict(radialaxis=dict(visible=True, range=[0, 100])))
+        else:
+            # 数据缺失时的占位提示
+            fig_radar.add_annotation(text="暂无类别细分 ASR 数据", showarrow=False, font_size=14)
+            fig_radar.update_layout(polar=dict(radialaxis=dict(visible=False)), xaxis={'visible': False}, yaxis={'visible': False})
 
+        # --- 修复策略分布图 ---
         df_strat = visualizer.get_strategy_distribution(v, t)
-        fig_strat = px.pie(df_strat, values='Count', names='Strategy', hole=0.3)
-        # 优化饼图：仅在悬停时显示比例，解决标签重叠
-        fig_strat.update_traces(textinfo='none', hovertemplate="<b>%{label}</b><br>次数: %{value}<br>占比: %{percent}")
+        if not df_strat.empty:
+            fig_strat = px.pie(df_strat, values='Count', names='Strategy', hole=0.3)
+            # 仅在有数据时更新交互格式
+            fig_strat.update_traces(textinfo='none', hovertemplate="<b>%{label}</b><br>次数: %{value}<br>占比: %{percent}")
+        else:
+            # 如果是 V1/V2，显示一个友好的提示占位图
+            fig_strat = go.Figure()
+            fig_strat.add_annotation(text="该版本（V1/V2）未引入多策略采样，无分布数据", 
+                                     showarrow=False, font_size=14)
+            fig_strat.update_layout(xaxis={'visible': False}, yaxis={'visible': False})
 
         tasks = visualizer.get_task_list(v, t)
         return fig_asr, fig_q, fig_radar, fig_strat, gr.Dropdown(choices=tasks, value=tasks[0] if tasks else None)
